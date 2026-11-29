@@ -44,6 +44,7 @@ public class SkipOverdueTests : IClassFixture<McpEndToEndTests.Factory>
     [Theory]
     [InlineData("absoluteMonthly", 1, 31, null, "2026-10-31", "2026-11-02", "2026-11-30")]
     [InlineData("absoluteMonthly", 3, 15, null, "2026-01-15", "2026-02-01", "2026-04-15")]
+    [InlineData("absoluteMonthly", 1, 15, null, "2026-10-15", "2026-11-15", "2026-11-15")]
     [InlineData("absoluteYearly", 1, 29, 2, "2024-02-29", "2024-03-01", "2025-02-28")]
     [InlineData("absoluteYearly", 2, 25, 11, "2022-11-25", "2026-11-24", "2026-11-25")]
     public void Monthly_and_yearly_patterns_step_by_whole_intervals_and_clamp_short_months(
@@ -61,6 +62,28 @@ public class SkipOverdueTests : IClassFixture<McpEndToEndTests.Factory>
         GraphRecurrencePattern pattern = new GraphRecurrencePattern { Type = "relativeMonthly", Interval = 1, DaysOfWeek = ["monday"], Index = "first" };
 
         Assert.Null(Recurrence.NextOnOrAfter(pattern, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 24)));
+    }
+
+    [Fact]
+    public void A_due_date_that_is_today_is_returned_as_it_is_even_for_a_pattern_it_cannot_step()
+    {
+        // The due date is an occurrence, so when it is not behind there is nothing to step.
+        GraphRecurrencePattern pattern = new GraphRecurrencePattern { Type = "relativeMonthly", Interval = 1, DaysOfWeek = ["monday"], Index = "first" };
+
+        Assert.Equal(new DateOnly(2026, 11, 2), Recurrence.NextOnOrAfter(pattern, new DateOnly(2026, 11, 2), new DateOnly(2026, 11, 2)));
+    }
+
+    [Fact]
+    public void Weekly_intervals_count_weeks_from_the_first_day_of_week_the_pattern_names()
+    {
+        // Every 2 weeks on Sun and Mon from Mon Nov 16. Weeks starting Monday put Sun Nov 22 in
+        // the anchor's week; weeks starting Sunday would put it in the skipped week and give Nov 29.
+        GraphRecurrencePattern pattern = new GraphRecurrencePattern
+        {
+            Type = "weekly", Interval = 2, DaysOfWeek = ["sunday", "monday"], FirstDayOfWeek = "monday",
+        };
+
+        Assert.Equal(D("2026-11-22"), Recurrence.NextOnOrAfter(pattern, D("2026-11-16"), D("2026-11-22")));
     }
 
     // ---- skip_overdue ------------------------------------------------------------------------
