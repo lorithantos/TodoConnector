@@ -16,5 +16,9 @@ internal static class ServerText
           delete_task, delete_task_list or move_task, confirm with the user, naming the task or list,
           unless they named it themselves in this request.
         - To change a task, update it with update_task rather than deleting and recreating it.
+        - When the user is behind on repeating tasks and wants to skip the missed days, use
+          skip_overdue: preview first, show them the list, and apply only once they agree. It moves
+          tasks to their next date without marking them done; never complete a task to skip it.
+        - If a result's note says To Do put a task on a different date than asked, tell the user.
         """;
 }

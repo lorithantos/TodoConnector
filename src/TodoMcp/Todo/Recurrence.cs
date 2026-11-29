@@ -98,6 +98,85 @@ public static class Recurrence
         return new GraphRecurrence { Pattern = pattern, Range = range };
     }
 
+    /// <summary>
+    /// The first date on or after <paramref name="from"/> that the pattern falls on, counting
+    /// intervals from <paramref name="anchor"/>, which is an occurrence (the task's current due
+    /// date). Null for a pattern type this cannot step (relativeMonthly, relativeYearly).
+    /// A monthly or yearly day past the end of a short month lands on its last day.
+    /// </summary>
+    public static DateOnly? NextOnOrAfter(GraphRecurrencePattern pattern, DateOnly anchor, DateOnly from)
+    {
+        int every = Math.Max(1, pattern.Interval);
+        if (from <= anchor)
+        {
+            return anchor;
+        }
+
+        switch (pattern.Type)
+        {
+            case "daily":
+            {
+                int behind = from.DayNumber - anchor.DayNumber;
+                int steps = (behind + every - 1) / every;
+                return anchor.AddDays(steps * every);
+            }
+
+            case "weekly":
+            {
+                List<string> days = pattern.DaysOfWeek is { Count: > 0 } d ? d : [Days[(int)anchor.DayOfWeek]];
+                int first = Math.Max(0, Array.IndexOf(Days, (pattern.FirstDayOfWeek ?? "sunday").ToLowerInvariant()));
+                DateOnly anchorWeek = WeekStart(anchor, first);
+                for (DateOnly day = from; day <= from.AddDays(7 * (every + 1)); day = day.AddDays(1))
+                {
+                    int weeks = (WeekStart(day, first).DayNumber - anchorWeek.DayNumber) / 7;
+                    if (weeks % every == 0 && days.Contains(Days[(int)day.DayOfWeek], StringComparer.OrdinalIgnoreCase))
+                    {
+                        return day;
+                    }
+                }
+
+                return null;
+            }
+
+            case "absoluteMonthly":
+            {
+                int dayOfMonth = pattern.DayOfMonth is > 0 ? pattern.DayOfMonth.Value : anchor.Day;
+                for (int months = 0; ; months += every)
+                {
+                    DateOnly month = new DateOnly(anchor.Year, anchor.Month, 1).AddMonths(months);
+                    DateOnly candidate = OnDay(month.Year, month.Month, dayOfMonth);
+                    if (candidate >= from)
+                    {
+                        return candidate;
+                    }
+                }
+            }
+
+            case "absoluteYearly":
+            {
+                int monthOfYear = pattern.Month is >= 1 and <= 12 ? pattern.Month.Value : anchor.Month;
+                int dayOfMonth = pattern.DayOfMonth is > 0 ? pattern.DayOfMonth.Value : anchor.Day;
+                for (int years = 0; ; years += every)
+                {
+                    DateOnly candidate = OnDay(anchor.Year + years, monthOfYear, dayOfMonth);
+                    if (candidate >= from)
+                    {
+                        return candidate;
+                    }
+                }
+            }
+
+            default:
+                return null;
+        }
+    }
+
+    private static DateOnly WeekStart(DateOnly day, int firstDayOfWeek) =>
+        day.AddDays(-(((int)day.DayOfWeek - firstDayOfWeek + 7) % 7));
+
+    private static DateOnly OnDay(int year, int month, int day) =>
+        new DateOnly(year, month, Math.Min(day, DateTime.DaysInMonth(year, month)));
+
     /// <summary>A short sentence such as "every 2 weeks on Mon, Wed"; null when the task does not repeat.</summary>
     public static string? Describe(GraphRecurrence? recurrence)
     {

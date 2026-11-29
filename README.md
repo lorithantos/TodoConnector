@@ -15,6 +15,7 @@ Entra app registration. Works with a personal Microsoft account or a work/school
 | `create_task` | Adds a task with optional due date, reminder, importance, notes, and repeat (daily, weekdays, weekly on chosen days, monthly, yearly, every N). A repeating task with no due date is due today. |
 | `update_task` | Changes any of those, clears due date, reminder or repeat, or reopens a task. |
 | `complete_task` | Marks a task done. |
+| `skip_overdue` | Moves overdue repeating tasks to their next date on or after today, without marking them done. Overdue tasks that don't repeat are listed and left alone. Previews by default; moves only with `apply`. |
 | `add_step` / `update_step` / `delete_step` | A task's steps (checklist items): add, rename or tick off, remove. |
 | `create_task_list` | Makes a new list. |
 | `rename_task_list` | Renames a list. The built-in Tasks and Flagged email lists are refused. |
@@ -27,6 +28,12 @@ to confirm them with you, naming the task or list, unless you named it yourself 
 request; and to change a task by updating it, not by deleting and recreating it. The server also
 sends Claude instructions to check the agenda early in a conversation and bring up anything
 overdue.
+
+To Do can put a repeating task on a different date from the one asked for. On 2026-11-25, "every
+2 days from Nov 26" came back due Nov 27, while daily and weekly tasks created with the same date
+landed on it. So `create_task`, `update_task` and `skip_overdue` check the due date Graph returns.
+On a mismatch they set it once more, with the repeat counting from the same date, and the result's
+note says whether that stuck. Every mismatch is logged at Warning.
 
 ## How sign-in works
 

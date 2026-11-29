@@ -79,11 +79,26 @@ public class McpEndToEndTests(McpEndToEndTests.Factory factory) : IClassFixture<
         // locked list (house rule 4).
         public ConcurrentQueue<GraphRequest> Requests { get; } = new ConcurrentQueue<GraphRequest>();
 
+        /// <summary>
+        /// Answers a test scripts, keyed "METHOD /v1.0/path" and given the request body; checked
+        /// before the fixed table. Each test class has its own factory, so a class that scripts
+        /// answers does not change what another class sees.
+        /// </summary>
+        public ConcurrentDictionary<string, Func<string?, string>> Script { get; } = new ConcurrentDictionary<string, Func<string?, string>>();
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             string? body = request.Content is null ? null : await request.Content.ReadAsStringAsync(ct);
             string path = request.RequestUri!.PathAndQuery;
             this.Requests.Enqueue(new GraphRequest(request.Method.Method, path, body));
+
+            if (this.Script.TryGetValue($"{request.Method.Method} {request.RequestUri.AbsolutePath}", out Func<string?, string>? scripted))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(scripted(body), Encoding.UTF8, "application/json"),
+                };
+            }
 
             string? json = (request.Method.Method, request.RequestUri.AbsolutePath) switch
             {
@@ -180,7 +195,7 @@ public class McpEndToEndTests(McpEndToEndTests.Factory factory) : IClassFixture<
         [
             "get_agenda", "list_task_lists", "list_tasks", "get_task", "create_task", "update_task", "complete_task",
             "create_task_list", "rename_task_list", "delete_task_list", "delete_task", "move_task",
-            "add_step", "update_step", "delete_step",
+            "add_step", "update_step", "delete_step", "skip_overdue",
         ];
         Assert.Equal(expected.Order(StringComparer.Ordinal), names.Order(StringComparer.Ordinal));
     }

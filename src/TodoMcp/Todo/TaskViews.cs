@@ -31,6 +31,22 @@ public sealed record StepView(string Id, string Text, bool Done);
 /// <summary>What delete_task removed, so Claude can say it.</summary>
 public sealed record DeletedTaskView(string ListId, string ListName, string Id, string Title);
 
+/// <summary>
+/// One overdue repeating task in a skip_overdue result: the date it was due, the date it moves
+/// to (or would, before apply), and anything To Do did that was not asked for.
+/// </summary>
+public sealed record SkippedTaskView(
+    string ListId, string ListName, string Id, string Title, string? Repeats, string WasDue, string? NowDue, string? Note);
+
+/// <summary>What skip_overdue found and, with apply, did.</summary>
+public sealed record SkipView(
+    string Today,
+    bool Applied,
+    List<SkippedTaskView> Skipped,
+    List<SkippedTaskView> CannotSkip,
+    List<TaskView> NotRepeating,
+    string Note);
+
 /// <summary>What delete_task_list removed, and how many open tasks went with it.</summary>
 public sealed record DeletedListView(string Id, string Name, int OpenTasks);
 

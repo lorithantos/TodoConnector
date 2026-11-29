@@ -5,7 +5,7 @@ using ModelContextProtocol.Server;
 namespace TodoMcp.Tools;
 
 [McpServerToolType]
-public sealed class TodoTools(GraphTodoClient graph, TodoClock clock)
+public sealed class TodoTools(GraphTodoClient graph, TodoClock clock, ILogger<TodoTools> logger)
 {
     [McpServerTool(Name = "get_agenda", ReadOnly = true, Idempotent = true)]
     [Description("""
@@ -92,9 +92,11 @@ public sealed class TodoTools(GraphTodoClient graph, TodoClock clock)
             body["dueDateTime"] = clock.DueDate(dueDate);
         }
 
+        GraphRecurrence? recurrence = null;
         if (repeat is not null)
         {
-            body["recurrence"] = Recurrence.Build(repeat, repeat_every, repeat_on, due!.Value);
+            recurrence = Recurrence.Build(repeat, repeat_every, repeat_on, due!.Value);
+            body["recurrence"] = recurrence;
         }
 
         if (reminder is not null)
@@ -113,6 +115,13 @@ public sealed class TodoTools(GraphTodoClient graph, TodoClock clock)
         }
 
         GraphTask created = await graph.CreateTaskAsync(target.Id, body, ct);
+        if (recurrence is not null)
+        {
+            HeldDue held = await this.HoldDueAsync(target, created, due!.Value, recurrence, ct);
+            created = held.Task;
+            note = JoinNotes(note, held.Note);
+        }
+
         return TaskViews.ToView(created, target, clock) with { Note = note };
     });
 
@@ -202,6 +211,8 @@ public sealed class TodoTools(GraphTodoClient graph, TodoClock clock)
 
         GraphTaskList list = await this.ResolveListAsync(list_id, ct);
         string? note = null;
+        GraphRecurrence? recurrence = null;
+        DateOnly? wanted = null;
         if (repeat is not null)
         {
             // The pattern repeats from the due date: the one passed, else the task's own, else today.
@@ -219,11 +230,89 @@ public sealed class TodoTools(GraphTodoClient graph, TodoClock clock)
                 note = DueTodayNote(clock.Today);
             }
 
-            patch["recurrence"] = Recurrence.Build(repeat, repeat_every, repeat_on, start.Value);
+            recurrence = Recurrence.Build(repeat, repeat_every, repeat_on, start.Value);
+            patch["recurrence"] = recurrence;
+            wanted = start;
         }
 
         GraphTask updated = await graph.UpdateTaskAsync(list.Id, task_id, patch, ct);
+        if (recurrence is not null)
+        {
+            HeldDue held = await this.HoldDueAsync(list, updated, wanted!.Value, recurrence, ct);
+            updated = held.Task;
+            note = JoinNotes(note, held.Note);
+        }
+
         return TaskViews.ToView(updated, list, clock) with { Note = note };
+    });
+
+    [McpServerTool(Name = "skip_overdue")]
+    [Description("""
+        Skips missed occurrences: moves each overdue repeating task to its next due date on or after
+        today, without marking it done, so nothing is recorded as finished that wasn't. Overdue
+        tasks that do not repeat are listed and left where they are. Call it with apply=false (the
+        default) first and show the user what would move; call it again with apply=true only once
+        they agree.
+        """)]
+    public async Task<SkipView> SkipOverdue(
+        [Description("List name (case-insensitive) or id. Omit for every list.")] string? list = null,
+        [Description("false (default): only report what would move. true: move them.")] bool apply = false,
+        CancellationToken ct = default) => await Run(async () =>
+    {
+        List<GraphTaskList> lists = list is null ? await graph.GetListsAsync(ct) : [await this.ResolveListAsync(list, ct)];
+        DateOnly today = clock.Today;
+        List<SkippedTaskView> skipped = new List<SkippedTaskView>();
+        List<SkippedTaskView> cannot = new List<SkippedTaskView>();
+        List<TaskView> notRepeating = new List<TaskView>();
+
+        foreach (GraphTaskList taskList in lists)
+        {
+            List<GraphTask> open = await graph.GetTasksAsync(taskList.Id, includeCompleted: false, max: 500, ct);
+            foreach (GraphTask task in open)
+            {
+                if (clock.ToLocalDate(task.DueDateTime) is not { } due || due >= today)
+                {
+                    continue;
+                }
+
+                if (task.Recurrence is null)
+                {
+                    notRepeating.Add(TaskViews.ToView(task, taskList, clock));
+                    continue;
+                }
+
+                SkippedTaskView row = new SkippedTaskView(
+                    taskList.Id, taskList.DisplayName, task.Id, task.Title, Recurrence.Describe(task.Recurrence), Day(due), null, null);
+                if (Recurrence.NextOnOrAfter(task.Recurrence.Pattern, due, today) is not { } next)
+                {
+                    cannot.Add(row with { Note = $"Its pattern ({task.Recurrence.Pattern.Type}) is not one this can step; change it in To Do." });
+                    continue;
+                }
+
+                if (!apply)
+                {
+                    skipped.Add(row with { NowDue = Day(next) });
+                    continue;
+                }
+
+                try
+                {
+                    GraphTask moved = await graph.UpdateTaskAsync(taskList.Id, task.Id, this.DuePatch(next, task.Recurrence), ct);
+                    HeldDue held = await this.HoldDueAsync(taskList, moved, next, task.Recurrence, ct);
+                    DateOnly? landed = clock.ToLocalDate(held.Task.DueDateTime) ?? next;
+                    skipped.Add(row with { NowDue = Day(landed.Value), Note = held.Note });
+                }
+                catch (GraphRequestException e)
+                {
+                    cannot.Add(row with { Note = $"Not moved: {e.Message}" });
+                }
+            }
+        }
+
+        string summary = apply
+            ? $"Moved {skipped.Count} repeating task(s); none were marked done."
+            : $"Nothing has changed yet. {skipped.Count} repeating task(s) would move. Show the user this list and call skip_overdue again with apply=true once they agree.";
+        return new SkipView(Day(today), apply, skipped, cannot, notRepeating, summary);
     });
 
     [McpServerTool(Name = "complete_task", Idempotent = true)]
@@ -428,6 +517,60 @@ public sealed class TodoTools(GraphTodoClient graph, TodoClock clock)
     });
 
     // ---- helpers ---------------------------------------------------------------------------
+
+    /// <summary>A task as Graph returned it after a due-date check, and what to tell the user about it.</summary>
+    private sealed record HeldDue(GraphTask Task, string? Note);
+
+    /// <summary>
+    /// To Do can put a repeating task on a different date from the one asked for: on 2026-11-25
+    /// "every 2 days from Nov 26" came back due Nov 27, while daily and weekly tasks with the same
+    /// date landed on it. The cause is To Do's, not this server's (it sends the same date-only value
+    /// as the due date and the range start), so the result is checked rather than trusted: on a
+    /// mismatch, the date is set once more and the result says what happened either way. A
+    /// response without a due date is not checked.
+    /// </summary>
+    private async Task<HeldDue> HoldDueAsync(
+        GraphTaskList list, GraphTask task, DateOnly wanted, GraphRecurrence recurrence, CancellationToken ct)
+    {
+        if (clock.ToLocalDate(task.DueDateTime) is not { } got || got == wanted)
+        {
+            return new HeldDue(task, null);
+        }
+
+        logger.LogWarning(
+            "To Do put repeating task {TaskId} in list {ListId} on {Got} instead of {Wanted} ({Pattern}); setting it again.",
+            task.Id, list.Id, Day(got), Day(wanted), Recurrence.Describe(recurrence));
+        GraphTask again = await graph.UpdateTaskAsync(list.Id, task.Id, this.DuePatch(wanted, recurrence), ct);
+        DateOnly? now = clock.ToLocalDate(again.DueDateTime);
+        if (now is null || now == wanted)
+        {
+            return new HeldDue(again, $"To Do first put this on {Day(got)}; it was set back to {Day(wanted)}.");
+        }
+
+        logger.LogWarning(
+            "To Do kept repeating task {TaskId} in list {ListId} on {Now} after a second request for {Wanted}.",
+            task.Id, list.Id, Day(now.Value), Day(wanted));
+        return new HeldDue(again,
+            $"Asked for {Day(wanted)}, but To Do keeps this on {Day(now.Value)} for {Recurrence.Describe(recurrence)}. " +
+            "Tell the user; they can change the date in the To Do app.");
+    }
+
+    /// <summary>A due date and the same date as the recurrence's start, so the pattern counts from it.</summary>
+    private Dictionary<string, object?> DuePatch(DateOnly due, GraphRecurrence recurrence)
+    {
+        GraphRecurrence restarted = Recurrence.Normalize(recurrence);
+        restarted.Range.StartDate = Day(due);
+        return new Dictionary<string, object?>
+        {
+            ["dueDateTime"] = clock.DueDate(due),
+            ["recurrence"] = restarted,
+        };
+    }
+
+    private static string Day(DateOnly date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    private static string? JoinNotes(string? first, string? second) =>
+        first is null ? second : second is null ? first : first + " " + second;
 
     private async Task<TaskView> ReadWithStepsAsync(GraphTaskList list, string taskId, CancellationToken ct)
     {

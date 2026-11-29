@@ -37,6 +37,10 @@ public sealed class TodoClock(IOptionsMonitor<TodoMcpOptions> options, TimeProvi
         return TimeZoneInfo.ConvertTime(unspecified, sourceZone, this.Zone);
     }
 
+    /// <summary>The local calendar date of a Graph dateTimeTimeZone, such as a task's due date.</summary>
+    public DateOnly? ToLocalDate(GraphDateTimeTimeZone? value) =>
+        this.ToLocal(value) is { } local ? DateOnly.FromDateTime(local) : null;
+
     /// <summary>
     /// A due date as Graph expects it: midnight local time. To Do only keeps the date part.
     /// </summary>
