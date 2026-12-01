@@ -131,7 +131,10 @@ public class SkipOverdueTests : IClassFixture<McpEndToEndTests.Factory>
 
         JsonElement view = ToolClient.Payload(await this.tools.Call("skip_overdue", new { list = "Groceries", apply = true }));
 
-        JsonElement patch = ToolClient.Body(Assert.Single(this.tools.Since(mark), r => r.Method == "PATCH"));
+        List<GraphRequest> patches = Patches(this.tools.Since(mark));
+        Assert.Equal(2, patches.Count);
+        AssertOnlyClearsTheRecurrence(patches[0]);
+        JsonElement patch = ToolClient.Body(patches[1]);
         Assert.Equal("2026-11-25T00:00:00", patch.GetProperty("dueDateTime").GetProperty("dateTime").GetString());
         Assert.Equal("2026-11-25", patch.GetProperty("recurrence").GetProperty("range").GetProperty("startDate").GetString());
         Assert.Equal(2, patch.GetProperty("recurrence").GetProperty("pattern").GetProperty("interval").GetInt32());
@@ -185,7 +188,10 @@ public class SkipOverdueTests : IClassFixture<McpEndToEndTests.Factory>
         JsonElement view = ToolClient.Payload(await this.tools.Call("create_task",
             new { title = "Jump rope", list = "Groceries", due_date = "2026-11-26", repeat = "daily", repeat_every = 2 }));
 
-        JsonElement patch = ToolClient.Body(Assert.Single(this.tools.Since(mark), r => r.Method == "PATCH"));
+        List<GraphRequest> patches = Patches(this.tools.Since(mark));
+        Assert.Equal(2, patches.Count);
+        AssertOnlyClearsTheRecurrence(patches[0]);
+        JsonElement patch = ToolClient.Body(patches[1]);
         Assert.Equal("2026-11-26T00:00:00", patch.GetProperty("dueDateTime").GetProperty("dateTime").GetString());
         Assert.Equal("2026-11-26", patch.GetProperty("recurrence").GetProperty("range").GetProperty("startDate").GetString());
         Assert.Equal("2026-11-26 Thu", view.GetProperty("due").GetString());
@@ -203,7 +209,7 @@ public class SkipOverdueTests : IClassFixture<McpEndToEndTests.Factory>
         JsonElement view = ToolClient.Payload(await this.tools.Call("create_task",
             new { title = "Jump rope", list = "Groceries", due_date = "2026-11-26", repeat = "daily", repeat_every = 2 }));
 
-        Assert.Single(this.tools.Since(mark), r => r.Method == "PATCH");
+        Assert.Equal(2, Patches(this.tools.Since(mark)).Count);
         Assert.Equal("2026-11-27 Fri", view.GetProperty("due").GetString());
         Assert.Contains("Asked for 2026-11-26, but To Do keeps this on 2026-11-27", view.GetProperty("note").GetString());
     }
@@ -224,6 +230,7 @@ public class SkipOverdueTests : IClassFixture<McpEndToEndTests.Factory>
     [Fact]
     public async Task Update_with_repeat_gets_the_same_hold()
     {
+        this.factory.Graph.Script["GET /v1.0/me/todo/lists/L2/tasks/J4"] = _ => TaskJson("J4", "Jump", "2026-11-22", null);
         this.factory.Graph.Script["PATCH /v1.0/me/todo/lists/L2/tasks/J4"] = body =>
             JsonDocument.Parse(body!).RootElement.TryGetProperty("title", out _)
                 ? TaskJson("J4", "Jump rope", "2026-11-27", EveryTwoDays)
@@ -233,9 +240,96 @@ public class SkipOverdueTests : IClassFixture<McpEndToEndTests.Factory>
         JsonElement view = ToolClient.Payload(await this.tools.Call("update_task",
             new { list_id = "L2", task_id = "J4", title = "Jump rope", due_date = "2026-11-26", repeat = "daily", repeat_every = 2 }));
 
-        Assert.Equal(2, this.tools.Since(mark).Count(r => r.Method == "PATCH"));
+        // J4 did not repeat, so the first PATCH goes straight on; the hold's goes on a repeating task.
+        List<GraphRequest> patches = Patches(this.tools.Since(mark));
+        Assert.Equal(3, patches.Count);
+        Assert.True(ToolClient.Body(patches[0]).TryGetProperty("title", out _));
+        AssertOnlyClearsTheRecurrence(patches[1]);
+        Assert.Equal("2026-11-26", ToolClient.Body(patches[2]).GetProperty("recurrence").GetProperty("range").GetProperty("startDate").GetString());
         Assert.Equal("2026-11-26 Thu", view.GetProperty("due").GetString());
         Assert.Contains("set back to 2026-11-26", view.GetProperty("note").GetString());
+    }
+
+    // ---- moving a task that repeats ------------------------------------------------------------
+    // Seen against live To Do on 2026-12-01: a PATCH that changes the due date of a task that
+    // already repeats leaves that task behind and adds a repeating copy on the new date. A task
+    // that does not repeat takes a due date and a recurrence in one PATCH and is not copied.
+
+    [Fact]
+    public async Task Changing_the_due_date_of_a_repeating_task_clears_its_recurrence_first_and_restarts_it_from_the_new_date()
+    {
+        this.factory.Graph.Script["GET /v1.0/me/todo/lists/L2/tasks/J5"] = _ => TaskJson("J5", "Stretch", "2026-11-21", EveryTwoDays);
+        this.factory.Graph.Script["PATCH /v1.0/me/todo/lists/L2/tasks/J5"] = body => EchoDue("J5", body);
+        int mark = this.tools.Mark();
+
+        JsonElement view = ToolClient.Payload(await this.tools.Call("update_task",
+            new { list_id = "L2", task_id = "J5", due_date = "2026-11-28" }));
+
+        List<GraphRequest> patches = Patches(this.tools.Since(mark));
+        Assert.Equal(2, patches.Count);
+        AssertOnlyClearsTheRecurrence(patches[0]);
+        JsonElement patch = ToolClient.Body(patches[1]);
+        Assert.Equal("2026-11-28T00:00:00", patch.GetProperty("dueDateTime").GetProperty("dateTime").GetString());
+        Assert.Equal("2026-11-28", patch.GetProperty("recurrence").GetProperty("range").GetProperty("startDate").GetString());
+        Assert.Equal(2, patch.GetProperty("recurrence").GetProperty("pattern").GetProperty("interval").GetInt32());
+        Assert.Equal("2026-11-28 Sat", view.GetProperty("due").GetString());
+        Assert.Equal("every 2 days", view.GetProperty("repeats").GetString());
+    }
+
+    [Fact]
+    public async Task Changing_the_due_date_of_a_task_that_does_not_repeat_is_one_patch_with_no_recurrence()
+    {
+        this.factory.Graph.Script["GET /v1.0/me/todo/lists/L2/tasks/J6"] = _ => TaskJson("J6", "Library", "2026-11-21", null);
+        this.factory.Graph.Script["PATCH /v1.0/me/todo/lists/L2/tasks/J6"] = _ => TaskJson("J6", "Library", "2026-11-28", null);
+        int mark = this.tools.Mark();
+
+        await this.tools.Call("update_task", new { list_id = "L2", task_id = "J6", due_date = "2026-11-28" });
+
+        JsonElement patch = ToolClient.Body(Assert.Single(Patches(this.tools.Since(mark))));
+        Assert.False(patch.TryGetProperty("recurrence", out _), "a one-off task must not be made to repeat");
+    }
+
+    [Fact]
+    public async Task When_the_move_is_refused_after_the_recurrence_came_off_it_is_put_back_and_the_task_is_not_moved()
+    {
+        this.factory.Graph.Script["GET /v1.0/me/todo/lists/L2/tasks"] = _ => $$"""
+            {"value":[{{TaskJson("R1", "Jump rope", "2026-11-21", EveryTwoDays)}}]}
+            """;
+        this.factory.Graph.Script["PATCH /v1.0/me/todo/lists/L2/tasks/R1"] = body =>
+            JsonDocument.Parse(body!).RootElement.TryGetProperty("dueDateTime", out _)
+                ? McpEndToEndTests.FakeGraph.Refused
+                : EchoDue("R1", body);
+        int mark = this.tools.Mark();
+
+        JsonElement view = ToolClient.Payload(await this.tools.Call("skip_overdue", new { list = "Groceries", apply = true }));
+
+        List<GraphRequest> patches = Patches(this.tools.Since(mark));
+        Assert.Equal(3, patches.Count);
+        AssertOnlyClearsTheRecurrence(patches[0]);
+        JsonElement restore = ToolClient.Body(patches[2]);
+        Assert.Equal("2026-11-21", restore.GetProperty("recurrence").GetProperty("range").GetProperty("startDate").GetString());
+        Assert.False(restore.TryGetProperty("dueDateTime", out _), "putting the repeat back must not move the date");
+        JsonElement failed = Assert.Single(view.GetProperty("cannotSkip").EnumerateArray());
+        Assert.StartsWith("Not moved: Microsoft Graph returned 400", failed.GetProperty("note").GetString());
+        Assert.DoesNotContain("no longer repeats", failed.GetProperty("note").GetString());
+    }
+
+    [Fact]
+    public async Task When_putting_the_recurrence_back_is_refused_too_the_result_says_the_task_no_longer_repeats()
+    {
+        this.factory.Graph.Script["GET /v1.0/me/todo/lists/L2/tasks"] = _ => $$"""
+            {"value":[{{TaskJson("R1", "Jump rope", "2026-11-21", EveryTwoDays)}}]}
+            """;
+        // Only the PATCH that takes the recurrence off is accepted.
+        this.factory.Graph.Script["PATCH /v1.0/me/todo/lists/L2/tasks/R1"] = body =>
+            JsonDocument.Parse(body!).RootElement.GetProperty("recurrence").ValueKind == JsonValueKind.Null
+                ? EchoDue("R1", body)
+                : McpEndToEndTests.FakeGraph.Refused;
+
+        JsonElement view = ToolClient.Payload(await this.tools.Call("skip_overdue", new { list = "Groceries", apply = true }));
+
+        JsonElement failed = Assert.Single(view.GetProperty("cannotSkip").EnumerateArray());
+        Assert.Contains("no longer repeats", failed.GetProperty("note").GetString());
     }
 
     // ---- fakes -------------------------------------------------------------------------------
@@ -249,12 +343,28 @@ public class SkipOverdueTests : IClassFixture<McpEndToEndTests.Factory>
          "dueDateTime":{"dateTime":"{{localDue}}T08:00:00.0000000","timeZone":"UTC"}{{(recurrence is null ? "" : $",\"recurrence\":{recurrence}")}}}
         """;
 
-    /// <summary>A task whose due date and recurrence are whatever the request asked for.</summary>
+    /// <summary>
+    /// A task whose due date and recurrence are whatever the request asked for. A request with no
+    /// due date (taking the recurrence off, or putting it back) gets a task due 2026-11-21.
+    /// </summary>
     private static string EchoDue(string id, string? body)
     {
         using JsonDocument doc = JsonDocument.Parse(body!);
-        string due = doc.RootElement.GetProperty("dueDateTime").GetProperty("dateTime").GetString()![..10];
-        string recurrence = doc.RootElement.GetProperty("recurrence").GetRawText();
+        string due = doc.RootElement.TryGetProperty("dueDateTime", out JsonElement dueDateTime)
+            ? dueDateTime.GetProperty("dateTime").GetString()![..10]
+            : "2026-11-21";
+        string? recurrence = doc.RootElement.GetProperty("recurrence") is { ValueKind: not JsonValueKind.Null } r ? r.GetRawText() : null;
         return TaskJson(id, "echo", due, recurrence);
+    }
+
+    private static List<GraphRequest> Patches(List<GraphRequest> requests) => requests.Where(r => r.Method == "PATCH").ToList();
+
+    /// <summary>The PATCH that takes the recurrence off before a repeating task's date changes: nothing else in it.</summary>
+    private static void AssertOnlyClearsTheRecurrence(GraphRequest request)
+    {
+        JsonElement body = ToolClient.Body(request);
+        JsonProperty only = Assert.Single(body.EnumerateObject());
+        Assert.Equal("recurrence", only.Name);
+        Assert.Equal(JsonValueKind.Null, only.Value.ValueKind);
     }
 }

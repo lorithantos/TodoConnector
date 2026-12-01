@@ -86,6 +86,9 @@ public class McpEndToEndTests(McpEndToEndTests.Factory factory) : IClassFixture<
         /// </summary>
         public ConcurrentDictionary<string, Func<string?, string>> Script { get; } = new ConcurrentDictionary<string, Func<string?, string>>();
 
+        /// <summary>What a script returns to have Graph refuse that one request with a 400.</summary>
+        public const string Refused = """{"error":{"code":"invalidRequest","message":"refused by the test"}}""";
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             string? body = request.Content is null ? null : await request.Content.ReadAsStringAsync(ct);
@@ -94,9 +97,10 @@ public class McpEndToEndTests(McpEndToEndTests.Factory factory) : IClassFixture<
 
             if (this.Script.TryGetValue($"{request.Method.Method} {request.RequestUri.AbsolutePath}", out Func<string?, string>? scripted))
             {
-                return new HttpResponseMessage(HttpStatusCode.OK)
+                string answer = scripted(body);
+                return new HttpResponseMessage(answer == Refused ? HttpStatusCode.BadRequest : HttpStatusCode.OK)
                 {
-                    Content = new StringContent(scripted(body), Encoding.UTF8, "application/json"),
+                    Content = new StringContent(answer, Encoding.UTF8, "application/json"),
                 };
             }
 

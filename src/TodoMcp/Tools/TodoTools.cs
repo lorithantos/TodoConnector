@@ -213,16 +213,17 @@ public sealed class TodoTools(GraphTodoClient graph, TodoClock clock, ILogger<To
         string? note = null;
         GraphRecurrence? recurrence = null;
         DateOnly? wanted = null;
+        DateOnly? newDue = clear_due_date || due_date is null ? null : TodoClock.ParseDate(due_date, nameof(due_date));
+
+        // A schedule change on a task that already repeats has to go through PatchRepeatingAsync,
+        // so read the task first to know whether it does.
+        GraphTask? current = (newDue is not null || repeat is not null) && !clear_recurrence
+            ? await graph.GetTaskAsync(list.Id, task_id, ct)
+            : null;
         if (repeat is not null)
         {
             // The pattern repeats from the due date: the one passed, else the task's own, else today.
-            DateOnly? start = due_date is null ? null : TodoClock.ParseDate(due_date, nameof(due_date));
-            if (start is null)
-            {
-                GraphTask current = await graph.GetTaskAsync(list.Id, task_id, ct);
-                start = clock.ToLocal(current.DueDateTime) is { } existing ? DateOnly.FromDateTime(existing) : null;
-            }
-
+            DateOnly? start = newDue ?? clock.ToLocalDate(current!.DueDateTime);
             if (start is null)
             {
                 start = clock.Today;
@@ -234,8 +235,18 @@ public sealed class TodoTools(GraphTodoClient graph, TodoClock clock, ILogger<To
             patch["recurrence"] = recurrence;
             wanted = start;
         }
+        else if (newDue is not null && current?.Recurrence is { } repeating)
+        {
+            // A new date for a repeating task restarts its pattern from that date, as DuePatch does.
+            recurrence = Recurrence.Normalize(repeating);
+            recurrence.Range.StartDate = Day(newDue.Value);
+            patch["recurrence"] = recurrence;
+            wanted = newDue;
+        }
 
-        GraphTask updated = await graph.UpdateTaskAsync(list.Id, task_id, patch, ct);
+        GraphTask updated = current?.Recurrence is { } was
+            ? await this.PatchRepeatingAsync(list.Id, task_id, patch, was, ct)
+            : await graph.UpdateTaskAsync(list.Id, task_id, patch, ct);
         if (recurrence is not null)
         {
             HeldDue held = await this.HoldDueAsync(list, updated, wanted!.Value, recurrence, ct);
@@ -297,7 +308,7 @@ public sealed class TodoTools(GraphTodoClient graph, TodoClock clock, ILogger<To
 
                 try
                 {
-                    GraphTask moved = await graph.UpdateTaskAsync(taskList.Id, task.Id, this.DuePatch(next, task.Recurrence), ct);
+                    GraphTask moved = await this.PatchRepeatingAsync(taskList.Id, task.Id, this.DuePatch(next, task.Recurrence), task.Recurrence, ct);
                     HeldDue held = await this.HoldDueAsync(taskList, moved, next, task.Recurrence, ct);
                     DateOnly? landed = clock.ToLocalDate(held.Task.DueDateTime) ?? next;
                     skipped.Add(row with { NowDue = Day(landed.Value), Note = held.Note });
@@ -540,7 +551,7 @@ public sealed class TodoTools(GraphTodoClient graph, TodoClock clock, ILogger<To
         logger.LogWarning(
             "To Do put repeating task {TaskId} in list {ListId} on {Got} instead of {Wanted} ({Pattern}); setting it again.",
             task.Id, list.Id, Day(got), Day(wanted), Recurrence.Describe(recurrence));
-        GraphTask again = await graph.UpdateTaskAsync(list.Id, task.Id, this.DuePatch(wanted, recurrence), ct);
+        GraphTask again = await this.PatchRepeatingAsync(list.Id, task.Id, this.DuePatch(wanted, recurrence), recurrence, ct);
         DateOnly? now = clock.ToLocalDate(again.DueDateTime);
         if (now is null || now == wanted)
         {
@@ -553,6 +564,52 @@ public sealed class TodoTools(GraphTodoClient graph, TodoClock clock, ILogger<To
         return new HeldDue(again,
             $"Asked for {Day(wanted)}, but To Do keeps this on {Day(now.Value)} for {Recurrence.Describe(recurrence)}. " +
             "Tell the user; they can change the date in the To Do app.");
+    }
+
+    /// <summary>
+    /// Applies a PATCH that changes the due date or recurrence of a task that already repeats,
+    /// without To Do copying the task. Seen against live To Do on 2026-12-01: such a PATCH leaves
+    /// the task behind (on its old date, or another one) and adds a repeating copy on the date asked
+    /// for, one copy per PATCH. That is how one skip_overdue doubled seven daily tasks. A task that
+    /// does not repeat takes a due date and a recurrence in one PATCH and is not copied, so the
+    /// recurrence comes off first. If the change is then refused, the recurrence goes back on as it
+    /// was, so a failed move never quietly turns a repeating task into a one-off.
+    /// </summary>
+    private async Task<GraphTask> PatchRepeatingAsync(
+        string listId, string taskId, Dictionary<string, object?> patch, GraphRecurrence was, CancellationToken ct)
+    {
+        await graph.UpdateTaskAsync(listId, taskId, new Dictionary<string, object?> { ["recurrence"] = null }, ct);
+        try
+        {
+            return await graph.UpdateTaskAsync(listId, taskId, patch, ct);
+        }
+        catch (GraphRequestException refused)
+        {
+            throw await this.RestoreRecurrenceAsync(listId, taskId, was, refused, ct);
+        }
+    }
+
+    /// <summary>
+    /// Puts a recurrence back after a refused move and returns the exception to throw: the
+    /// refusal itself, or one that says the task no longer repeats when the restore is refused too.
+    /// </summary>
+    private async Task<GraphRequestException> RestoreRecurrenceAsync(
+        string listId, string taskId, GraphRecurrence was, GraphRequestException refused, CancellationToken ct)
+    {
+        try
+        {
+            await graph.UpdateTaskAsync(listId, taskId, new Dictionary<string, object?> { ["recurrence"] = Recurrence.Normalize(was) }, ct);
+            return refused;
+        }
+        catch (GraphRequestException alsoRefused)
+        {
+            logger.LogWarning(
+                "Task {TaskId} in list {ListId} lost its recurrence: the move was refused ({Refused}) and so was putting it back ({AlsoRefused}).",
+                taskId, listId, refused.Message, alsoRefused.Message);
+            return new GraphRequestException(refused.Status,
+                $"the move was refused, and putting the repeat back was refused too ({alsoRefused.Message}), " +
+                "so this task no longer repeats. Tell the user; they can set the repeat again in To Do.");
+        }
     }
 
     /// <summary>A due date and the same date as the recurrence's start, so the pattern counts from it.</summary>
