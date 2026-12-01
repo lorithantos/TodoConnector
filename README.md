@@ -1,14 +1,14 @@
 # Microsoft To Do connector for Claude
 
-A small remote MCP server that lets Claude read and manage your Microsoft To Do tasks, so Claude
-can nag you about them. ASP.NET Core on .NET 10, hosted on Azure App Service, signing in with an
+A small remote MCP server that lets Claude read and manage your Microsoft To Do tasks, when you
+ask. ASP.NET Core on .NET 10, hosted on Azure App Service, signing in with an
 Entra app registration. Works with a personal Microsoft account or a work/school account.
 
 ## Tools
 
 | Tool | What it does |
 | --- | --- |
-| `get_agenda` | The nag list: overdue, due today, due soon, upcoming reminders, important with no date. Includes today's date and time. |
+| `get_agenda` | The agenda: overdue, due today, due soon, upcoming reminders, important with no date. Includes today's date and time. |
 | `list_task_lists` | Your lists. |
 | `list_tasks` | Tasks in one list (by name or id). |
 | `get_task` | One task with its steps and their ids. |
@@ -25,9 +25,10 @@ Entra app registration. Works with a personal Microsoft account or a work/school
 
 The destructive tools carry MCP's destructive annotation, and the server's instructions tell Claude
 to confirm them with you, naming the task or list, unless you named it yourself in the same
-request; and to change a task by updating it, not by deleting and recreating it. The server also
-sends Claude instructions to check the agenda early in a conversation and bring up anything
-overdue.
+request; and to change a task by updating it, not by deleting and recreating it. They also tell
+Claude to leave your tasks alone until you ask about them. An earlier version had Claude check the
+agenda at the start of every conversation and bring up anything overdue. That was dropped on
+2026-12-01: in practice it made Claude something to avoid opening, and got no tasks done.
 
 To Do can put a repeating task on a different date from the one asked for. On 2026-11-25, "every
 2 days from Nov 26" came back due Nov 27, while daily and weekly tasks created with the same date

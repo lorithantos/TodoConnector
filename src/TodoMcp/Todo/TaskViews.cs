@@ -83,7 +83,7 @@ public static class TaskViews
             steps?.Select(s => new StepView(s.Id, s.DisplayName, s.IsChecked)).ToList());
     }
 
-    /// <summary>Sorts open tasks into the buckets Claude nags about.</summary>
+    /// <summary>Sorts open tasks into the agenda's buckets.</summary>
     public static AgendaView BuildAgenda(
         IEnumerable<ListedTask> tasks, TodoClock clock, int daysAhead)
     {

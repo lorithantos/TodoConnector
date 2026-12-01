@@ -9,10 +9,10 @@ public sealed class TodoTools(GraphTodoClient graph, TodoClock clock, ILogger<To
 {
     [McpServerTool(Name = "get_agenda", ReadOnly = true, Idempotent = true)]
     [Description("""
-        The nag list. Returns today's date and time, then open tasks from every list that are
+        The agenda. Returns today's date and time, then open tasks from every list that are
         overdue, due today, due in the next days_ahead days, have a reminder coming up, or are
-        marked important with no due date. Call this early in a conversation and whenever the user
-        asks what they should be doing.
+        marked important with no due date. Call this when the user asks what they should be doing
+        or what's on their list, not unprompted.
         """)]
     public async Task<AgendaView> GetAgenda(
         [Description("How many days ahead to look. Default 7.")] int days_ahead = 7,
