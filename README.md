@@ -36,6 +36,11 @@ landed on it. So `create_task`, `update_task` and `skip_overdue` check the due d
 On a mismatch they set it once more, with the repeat counting from the same date, and the result's
 note says whether that stuck. Every mismatch is logged at Warning.
 
+Changing the date of a task that already repeats makes To Do copy it, so every such change takes
+the repeat off first and puts it back with the new date. [docs/todo-graph-api.md](docs/todo-graph-api.md)
+has that and the rest of what To Do does that its documentation does not say, and the rules the
+code follows because of it.
+
 ## How sign-in works
 
 ```
